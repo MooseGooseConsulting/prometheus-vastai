@@ -6,7 +6,7 @@ require github.com/prometheus/client_golang v1.23.2
 
 require github.com/prometheus/common v0.67.5
 
-require github.com/hashicorp/go-set/v2 v2.1.0
+require github.com/hashicorp/go-set/v3 v3.0.1
 
 require (
 	github.com/alecthomas/units v0.0.0-20240927000941-0f3dac36c52b // indirect
@@ -25,7 +25,8 @@ require (
 require (
 	github.com/alecthomas/kingpin/v2 v2.4.0
 	github.com/aquilax/truncate v1.0.1
-	github.com/go-json-experiment/json v0.0.0-20260214004413-d219187c3433
+	github.com/go-json-experiment/json v1.27.2
+	github.com/hashicorp/go-set/v2 v2.1.0
 	github.com/klauspost/pgzip v1.2.6
 	github.com/montanaflynn/stats v0.7.1
 )
