@@ -22,6 +22,7 @@ type VastAiAccountCollector struct {
 
 	VastAiPriceStatsCollectorV1
 	VastAiPriceStatsCollectorV2
+	*VastAiRentalCollector
 
 	pending_payout_dollars prometheus.Gauge
 	paid_out_dollars       prometheus.Gauge
@@ -66,6 +67,7 @@ func newVastAiAccountCollector() *VastAiAccountCollector {
 
 		VastAiPriceStatsCollectorV1: newVastAiPriceStatsCollectorV1(),
 		VastAiPriceStatsCollectorV2: newVastAiPriceStatsCollectorV2(),
+		VastAiRentalCollector:       newVastAiRentalCollector(),
 
 		pending_payout_dollars: prometheus.NewGauge(prometheus.GaugeOpts{
 			Namespace: namespace,
@@ -208,6 +210,7 @@ func newVastAiAccountCollector() *VastAiAccountCollector {
 func (e *VastAiAccountCollector) Describe(ch chan<- *prometheus.Desc) {
 	e.VastAiPriceStatsCollectorV1.Describe(ch)
 	e.VastAiPriceStatsCollectorV2.Describe(ch)
+	e.VastAiRentalCollector.Describe(ch)
 
 	ch <- e.pending_payout_dollars.Desc()
 	ch <- e.paid_out_dollars.Desc()
@@ -243,6 +246,7 @@ func (e *VastAiAccountCollector) Describe(ch chan<- *prometheus.Desc) {
 func (e *VastAiAccountCollector) Collect(ch chan<- prometheus.Metric) {
 	e.VastAiPriceStatsCollectorV1.Collect(ch)
 	e.VastAiPriceStatsCollectorV2.Collect(ch)
+	e.VastAiRentalCollector.Collect(ch)
 
 	ch <- e.pending_payout_dollars
 	ch <- e.paid_out_dollars
@@ -280,6 +284,7 @@ func (e *VastAiAccountCollector) UpdateFrom(info VastAiApiResults, offerCache *O
 
 	e.UpdateMachinesAndInstances(info, offerCache)
 	e.UpdatePayouts(info)
+	e.VastAiRentalCollector.UpdateFrom(info)
 
 	machinesCount := -1
 	if info.myMachines != nil {
@@ -450,8 +455,12 @@ func (e *VastAiAccountCollector) UpdateMachinesAndInstances(info VastAiApiResult
 					}).
 					Set(1.0)
 				e.instance_is_running.With(labels).Set(boolToFloat(instance.ActualStatus == "running"))
-				e.instance_my_bid_per_gpu_dollars.With(labels).Set(instance.DphBase)
-				e.instance_min_bid_per_gpu_dollars.With(labels).Set(instance.MinBid)
+				// The account's instance on its own machine costs the owner nothing, so its
+				// price is no cost to chart: by default only the status is exported.
+				if *ownInstancePrices {
+					e.instance_my_bid_per_gpu_dollars.With(labels).Set(instance.DphBase)
+					e.instance_min_bid_per_gpu_dollars.With(labels).Set(instance.MinBid)
+				}
 				e.instance_start_timestamp.With(labels).Set(instance.StartDate)
 				e.instance_gpu_count.With(labels).Set(float64(instance.NumGpus))
 				e.instance_gpu_fraction.With(labels).Set(float64(instance.NumGpus) / float64(numGpus[instance.MachineId]))

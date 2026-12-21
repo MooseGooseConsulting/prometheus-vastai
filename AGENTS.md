@@ -168,7 +168,11 @@ Separately, the account collector fetches `/machines`, `/instances`, `/invoices`
 | `machine_stats.go` | V1 per-GPU-model price statistics (median, percentiles, counts) |
 | `machine_stats_v2.go` | V2 categorized stats: `categorizedStats()` (flat sorted list), `categorizedStatsByGpu()` (grouped + sorted by popularity), custom JSON marshaler |
 | `collector_global.go` | Prometheus collector for global GPU stats (embeds V1 + V2 price stats) |
-| `collector_account.go` | Prometheus collector for per-account machine/instance stats (embeds V1 + V2 price stats) |
+| `collector_account.go` | Prometheus collector for per-account machine/instance stats (embeds V1 + V2 price stats and the rental collector) |
+| `api_contracts.go` | `GET /machines/{id}/contracts/`: current renters, deduplicated by contract_id, with a completeness flag |
+| `api_earnings.go` | `GET /users/me/machine-earnings/`: realized earnings per UTC day; hourly gate; discards the owner's personal data |
+| `collector_rentals.go` | Contracts, earnings, own-instance status and read status as constant metrics from snapshots |
+| `rentals_test.go` | Tests for the above, the key handling and `--no-offers`, against an `httptest` server (`apiBase`) |
 | `collector_price_stats_v1.go` | V1 price statistics Prometheus collector (labels: gpu_name, verified, rented) |
 | `collector_price_stats_v2.go` | V2 price statistics Prometheus collector (labels: gpu_name, verified, rented, datacenter, gpu_count_range) |
 | `metrics.go` | Internal exporter metrics (API latency, response sizes, processing time) |
@@ -221,6 +225,11 @@ Both V1 and V2 collectors are embedded in `VastAiGlobalCollector` and `VastAiAcc
 - **MaxMind GeoIP** (optional, `--maxmind-key=USERID:KEY`) — web service for IP geolocation. Results are cached to `{state-dir}/.vastai_geo_cache` to avoid repeated lookups.
 
 ## Things to Know
+
+- **The marketplace read is broken at Vast.ai (found 2026-12-21).** `/bundles` answers 400 `Unrecognized argument: disable_bundling`, without it returns a bundled sample (64 offers), and Vast's own tracker reports the offer search returning a random 10-30% subset capped near 512 (vast-ai/vast-cli#536). Offers are required at startup, so the exporter exits with "could not read offer data from Vast.ai". `--no-offers` skips the whole market pipeline and runs the account collectors only.
+- **Personal data in the earnings answer.** `/users/me/machine-earnings/` returns the owner's name, e-mail, address and tax data. `api_earnings.go` declares only `per_day`, wipes the body after parsing, returns fixed-text errors, and its requests never log a response body (`vastApiGet(..., logBody=false)`). Keep it that way: do not log, dump or save that body, and do not add it to `--download-test-data`.
+- **The API key is a bearer header**, not `api_key=` in the URL, so no URL or Go `*url.Error` can carry it. Redirects are refused. `--key` also reads `VAST_API_KEY`.
+- **Self-rental is free.** The account's instance on its own machine has no price series unless `--own-instance-prices` is set, and it is never counted as a renter.
 
 - **All source is in one Go package** (`package main` in `src/`). No sub-packages.
 - **Docker image is distroless** (`gcr.io/distroless/static-debian13`). No shell, no package manager. The binary is statically linked. Multi-platform: `linux/amd64` + `linux/arm64` via Go cross-compilation (no QEMU).

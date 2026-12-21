@@ -8,6 +8,7 @@ Prometheus exporter reporting data from your Vast.ai account:
 
 - Stats of your machines: reliability, DLPerf score, inet speed, number of client jobs running, number of gpus used.
 - Stats of your own instances: on-demand and default.
+- Who rents your machines now (contracts), whether Vast's list of them is whole, and your realized earnings per UTC day.
 - Paid and pending balance of your account.
 - Your on-demand and bid prices. 
 - Stats of hosts' offerings of GPU models that you have.
@@ -59,7 +60,46 @@ Errors/warnings are printed to stderr and can be viewed with `docker logs`.
 
 --no-geolocation=IP/NET,IP/NET,...
     Exclude IP ranges from geolocation.
+
+--no-offers
+    Do not read the marketplace. Only your own machines, instances, contracts, earnings and payouts are
+    read, so the exporter is light (a few small requests per cycle) and starts without the offer list.
+    The global stats and the JSON market endpoints are then empty. Vast.ai's offer search currently
+    rejects `disable_bundling` and returns a sample, so use this flag unless you know the market read works.
+
+--own-instance-prices
+    Also export the bid and min-bid price of your own instances on your own machines. Off by default:
+    renting from yourself is free, so those prices are no cost.
+
+--key=
+    Vast.ai API key. Prefer the VAST_API_KEY environment variable, which keeps the key out of the
+    process arguments. The key is sent as a bearer header, never in a URL, and redirects are refused.
 ```
+
+### Renters and earnings
+
+Per machine (`machine_id`), from `GET /machines/{id}/contracts/` (every cycle) and
+`GET /users/me/machine-earnings/` (at most hourly; the answer also carries the owner's name, address and tax
+data, which the exporter never keeps, logs or exports):
+
+```
+vastai_contract_info{machine_id,contract_id,rental_type,state,own}   1 per current contract
+vastai_contract_gpu_count / _price_per_gpu_dollars / _estimated_earnings_per_day_dollars
+vastai_contract_start_timestamp / _end_timestamp / _auto_renew
+vastai_machine_renter_contracts_running, vastai_machine_renter_gpus_running
+vastai_machine_contracts_complete   0 when Vast says the list is truncated, omitted contracts or degraded
+vastai_machine_contracts_omitted
+vastai_machine_own_instance_running  1 up, 0 pushed off (your own instance is never a renter)
+vastai_earnings_completed_day_dollars{component}     last completed UTC day (gpu, storage, bandwidth_up, bandwidth_down, sla)
+vastai_earnings_completed_day_start_timestamp
+vastai_earnings_today_partial_dollars{component}     PARTIAL, grows through the day
+vastai_earnings_last_7_completed_days_dollars
+vastai_rental_read_success{endpoint}, vastai_rental_read_last_success_timestamp{endpoint}   contracts, earnings
+```
+
+Contracts are deduplicated by `contract_id`. A failed read keeps the last good figures and sets
+`vastai_rental_read_success` to 0. Realized earnings are revisable: read them as levels, never sum samples over time.
+Your own instance on your own machine has no price or earnings series.
 
 ### Example output
 

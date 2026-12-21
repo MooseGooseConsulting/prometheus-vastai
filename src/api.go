@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,7 +22,10 @@ type VastAiApiResults struct {
 	myMachines  *[]VastAiMachine
 	myInstances *[]VastAiInstance
 	payouts     *PayoutInfo
-	ts          time.Time
+	// By machine id. A machine whose read failed, or (earnings) was not due, is absent.
+	contracts map[int]*VastAiContracts
+	earnings  map[int]*VastAiEarnings
+	ts        time.Time
 }
 
 type VastAiMachine struct {
@@ -61,13 +65,17 @@ type VastAiInstance struct {
 
 const defaultTimeout = 30 * time.Second
 const bundleTimeout = 120 * time.Second
-const queryInterval = 5 * time.Second
+
+// A var so tests can run without the pause.
+var queryInterval = 5 * time.Second
 
 func getVastAiInfo(masterUrl string) VastAiApiResults {
 	result := VastAiApiResults{}
 
 	var err error
-	if masterUrl != "" {
+	if *noOffers {
+		// No market data: the account's own endpoints only.
+	} else if masterUrl != "" {
 		// query offer from master exporter
 		err = getRawOffersFromMaster(masterUrl, &result)
 	} else {
@@ -105,6 +113,11 @@ func getVastAiInfo(masterUrl string) VastAiApiResults {
 		log.Println("ERROR:", err)
 	} else {
 		result.payouts = payouts
+	}
+
+	if result.myMachines != nil {
+		time.Sleep(queryInterval)
+		getRentalInfo(&result)
 	}
 
 	return result
@@ -168,12 +181,15 @@ var apiV1Endpoints = map[string]bool{
 	"instances": true,
 }
 
+// Overridden by tests.
+var apiBase = "https://console.vast.ai"
+
 func apiUrl(endpoint string) string {
 	version := "v0"
 	if apiV1Endpoints[endpoint] {
 		version = "v1"
 	}
-	return "https://console.vast.ai/api/" + version + "/" + endpoint + "/"
+	return apiBase + "/api/" + version + "/" + endpoint + "/"
 }
 
 func vastApiCall(result any, endpoint string, args url.Values, timeout time.Duration) error {
@@ -197,31 +213,45 @@ func vastApiCall(result any, endpoint string, args url.Values, timeout time.Dura
 }
 
 func vastApiCallRaw(endpoint string, args url.Values, timeout time.Duration) ([]byte, error) {
+	return vastApiGet(endpoint, endpoint, args, timeout, true)
+}
+
+// metricsEndpoint is the label the request is counted under (the endpoint itself carries ids
+// for per-machine paths). With logBody false a failed request never logs its response, for
+// endpoints whose answers hold personal data.
+func vastApiGet(endpoint, metricsEndpoint string, args url.Values, timeout time.Duration, logBody bool) ([]byte, error) {
 	if body, ok := readTestData(endpoint); ok {
 		return body, nil
 	}
 
-	if args == nil {
-		args = make(url.Values)
-	}
-	if *apiKey != "" {
-		args.Set("api_key", *apiKey)
-	}
-
 	start := time.Now()
 
-	url := apiUrl(endpoint) + "?" + args.Encode()
-	req, err := http.NewRequest("GET", url, nil)
+	reqURL := apiUrl(endpoint) + "?" + args.Encode()
+	req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 	if err != nil {
 		return nil, err
 	}
 
 	req.Header.Set("User-Agent", *userAgent)
+	// A header, not a query parameter: the key then never appears in a URL, and so never in
+	// an error message that quotes one.
+	if *apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+*apiKey)
+	}
 
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{
+		Timeout: timeout,
+		// Never follow a redirect: the key would travel with it.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		// *url.Error quotes the URL; keep only the cause.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+		return nil, fmt.Errorf("endpoint /%s: %w", metricsEndpoint, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -231,19 +261,21 @@ func vastApiCallRaw(endpoint string, args url.Values, timeout time.Duration) ([]
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		logErrorBody(body)
-		if metrics != nil {
-			metrics.ObserveAPIError(endpoint, strconv.Itoa(resp.StatusCode))
+		if logBody {
+			logErrorBody(body)
 		}
-		return nil, fmt.Errorf("endpoint /%s returned: %s", endpoint, resp.Status)
+		if metrics != nil {
+			metrics.ObserveAPIError(metricsEndpoint, strconv.Itoa(resp.StatusCode))
+		}
+		return nil, fmt.Errorf("endpoint /%s returned: %s", metricsEndpoint, resp.Status)
 	}
 
 	elapsed := time.Since(start)
-	log.Println("INFO: GET", redactApiKey(url), "took", elapsed)
+	log.Println("INFO: GET", redactApiKey(reqURL), "took", elapsed)
 
 	if metrics != nil {
-		metrics.ObserveAPIDuration(endpoint, elapsed.Seconds())
-		metrics.ObserveAPIResponseSize(endpoint, len(body))
+		metrics.ObserveAPIDuration(metricsEndpoint, elapsed.Seconds())
+		metrics.ObserveAPIResponseSize(metricsEndpoint, len(body))
 	}
 
 	return body, nil

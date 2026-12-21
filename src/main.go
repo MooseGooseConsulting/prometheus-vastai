@@ -23,8 +23,12 @@ var (
 	).Default(":8622").String()
 	apiKey = kingpin.Flag(
 		"key",
-		"Vast.ai API key",
-	).Default("").String()
+		"Vast.ai API key (or set VAST_API_KEY, which keeps it out of the process arguments)",
+	).Envar("VAST_API_KEY").Default("").String()
+	ownInstancePrices = kingpin.Flag(
+		"own-instance-prices",
+		"Also export the bid and min-bid price of the account's own instances on its own machines. Off by default: renting from yourself is free, so the price is no cost.",
+	).Bool()
 	updateInterval = kingpin.Flag(
 		"update-interval",
 		"How often to query Vast.ai for updates (default 5s with --master-url, 1m otherwise)",
@@ -49,6 +53,10 @@ var (
 		"user-agent",
 		"User-Agent header to use for Vast.ai API requests.",
 	).Default("vastai-exporter/1.0 (+https://github.com/500farm/prometheus-vastai)").String()
+	noOffers = kingpin.Flag(
+		"no-offers",
+		"Do not read the Vast.ai marketplace: only the account's own machines, instances, contracts, earnings and payouts are read and exported. The market endpoints and global stats are then empty. Vast.ai's offer search no longer takes the disable_bundling argument and returns a sample, so the market view cannot be built.",
+	).Bool()
 	downloadTestDataFlag = kingpin.Flag(
 		"download-test-data",
 		"Download raw API data to state-dir/test-data/ and exit.",
@@ -133,17 +141,21 @@ func main() {
 
 	// read info from vast.ai: offers
 	info := getVastAiInfo(*masterUrl)
-	err = offerCache.InitialUpdateFrom(info)
-	if err != nil {
-		// initial update must succeed, otherwise exit
-		log.Fatalln(err)
+	if !*noOffers {
+		err = offerCache.InitialUpdateFrom(info)
+		if err != nil {
+			// initial update must succeed, otherwise exit
+			log.Fatalln(err)
+		}
 	}
 
 	snap := offerCache.Snapshot()
 
 	// read info from vast.ai: global stats
 	vastAiGlobalCollector := newVastAiGlobalCollector()
-	vastAiGlobalCollector.UpdateFrom(snap)
+	if !*noOffers {
+		vastAiGlobalCollector.UpdateFrom(snap)
+	}
 
 	// read info from vast.ai: account stats (if api key is specified)
 	useAccount := *apiKey != ""
@@ -181,6 +193,10 @@ func main() {
 	})
 
 	mux.HandleFunc("/metrics/global", func(w http.ResponseWriter, r *http.Request) {
+		if *noOffers {
+			http.NotFound(w, r)
+			return
+		}
 		// global stats
 		metricsHandler(w, r, vastAiGlobalCollector, metrics)
 	})
@@ -262,7 +278,9 @@ func main() {
 			offerCache.UpdateFrom(info)
 			snap := offerCache.Snapshot()
 
-			vastAiGlobalCollector.UpdateFrom(snap)
+			if !*noOffers {
+				vastAiGlobalCollector.UpdateFrom(snap)
+			}
 			if useAccount {
 				vastAiAccountCollector.UpdateFrom(info, snap)
 			}
